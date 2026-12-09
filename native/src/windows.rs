@@ -1,3 +1,4 @@
+use super::windows_holders;
 use super::{MonitorUpdates, metrics, publish, publish_error, timestamp, windows_metrics};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
@@ -10,10 +11,12 @@ use tokio::{
     time,
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
+use tokio_util::task::AbortOnDropHandle;
 
 const SAMPLE_SCRIPT: &str = include_str!("../../src/collectors/windows-sample.ps1");
 const SAMPLE_MARKER: &str = "===SAMPLE===";
 const STATICS_REFRESH_TICKS: u32 = 30;
+const HOLDER_EVERY_SAMPLES: usize = 5;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn command(program: &str) -> Command {
@@ -67,8 +70,17 @@ impl Worker {
     }
 
     async fn request(&mut self, full: bool) -> Result<Value, String> {
+        self.request_line(if full {
+            &b"FULL\n"[..]
+        } else {
+            &b"DELTA\n"[..]
+        })
+        .await
+    }
+
+    async fn request_line(&mut self, line: &[u8]) -> Result<Value, String> {
         self.input
-            .write_all(if full { b"FULL\n" } else { b"DELTA\n" })
+            .write_all(line)
             .await
             .map_err(|err| format!("Could not request a Windows sample: {err}"))?;
         while let Some(line) = self.output.next().await {
@@ -127,11 +139,15 @@ pub(super) async fn sample(
     let mut previous = Value::Null;
     let mut statics = Value::Null;
     let mut ticks = 0;
+    let mut holders: Option<Vec<Value>> = None;
+    let mut holder_worker: Option<Worker> = None;
+    let mut holder_task: Option<AbortOnDropHandle<(Option<Worker>, Vec<Value>)>> = None;
+    let mut samples: usize = 0;
     loop {
         let ts = timestamp();
         let next_tick = time::Instant::now() + Duration::from_secs(1);
         let full = statics.is_null() || ticks == 0;
-        let (result, gpus) = tokio::select! {
+        let (result, mut gpus) = tokio::select! {
             _ = updates.states.closed() => return Ok(()),
             tick = async {
                 tokio::join!(time::timeout(Duration::from_secs(15), worker.request(full)), gpus())
@@ -149,6 +165,51 @@ pub(super) async fn sample(
                 .and_then(|sample| sample.remove("statics"))
             {
                 statics = next;
+            }
+            samples += 1;
+            if holder_task.as_ref().is_some_and(|task| task.is_finished())
+                && let Some(task) = holder_task.take()
+                && let Ok((worker, next)) = task.await
+            {
+                holder_worker = worker;
+                holders = Some(next);
+            }
+            if !gpus.is_empty()
+                && holder_task.is_none()
+                && (samples - 1).is_multiple_of(HOLDER_EVERY_SAMPLES)
+            {
+                let worker = match holder_worker.take() {
+                    Some(worker) => Some(worker),
+                    None => Worker::start().ok(),
+                };
+                if let Some(mut worker) = worker {
+                    holder_task = Some(AbortOnDropHandle::new(tokio::spawn(async move {
+                        let mut healthy = true;
+                        let next = windows_holders::collect(async {
+                            match time::timeout(
+                                Duration::from_secs(15),
+                                worker.request_line(b"GPUMEM\n"),
+                            )
+                            .await
+                            {
+                                Ok(Ok(reply)) => Ok(reply),
+                                Ok(Err(error)) => {
+                                    healthy = false;
+                                    Err(error)
+                                }
+                                Err(_) => {
+                                    healthy = false;
+                                    Err("GPUMEM timed out".to_string())
+                                }
+                            }
+                        })
+                        .await;
+                        (healthy.then_some(worker), next)
+                    })));
+                }
+            }
+            if let Some(holders) = &holders {
+                windows_holders::attach(&mut gpus, holders);
             }
             {
                 let labels = labels.borrow();

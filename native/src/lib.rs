@@ -1,4 +1,5 @@
 mod credentials;
+mod gpu_holders;
 mod hosts;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod local;
@@ -13,6 +14,8 @@ pub use process_actions::ProcessAction;
 pub mod web;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_holders;
 #[cfg(any(test, target_os = "windows"))]
 mod windows_metrics;
 
@@ -37,6 +40,12 @@ use tokio::{
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 const SAMPLE: &str = include_str!("sample.sh");
+
+/// The sampler script with Unix line endings. A Windows checkout with core.autocrlf can embed
+/// sample.sh as CRLF, and `sh` on the remote host cannot run that.
+fn sample_script() -> String {
+    SAMPLE.replace("\r\n", "\n")
+}
 const HISTORY_LIMIT: usize = 120;
 const SSH_LOGIN_WINDOW: Duration = Duration::from_secs(600);
 const SSH_LOGIN_LIMIT: usize = 6;
@@ -579,7 +588,7 @@ async fn sample(
         // Pass the fixed script as the shell command so SSH stdin can carry requests.
         let script = format!(
             "sh -c '{}' guihtop {} {nonce}",
-            SAMPLE.replace('\'', "'\\''"),
+            sample_script().replace('\'', "'\\''"),
             remote.lock_id,
         );
         let expected = remote
@@ -622,7 +631,7 @@ async fn sample(
     } else {
         remote_holders = None;
         let mut child = Command::new("sh")
-            .args(["-c", SAMPLE, "guihtop", "", &nonce, "local-nvml"])
+            .args(["-c", &sample_script(), "guihtop", "", &nonce, "local-nvml"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

@@ -1,0 +1,5 @@
+# Shell scripts run on Linux and macOS hosts. The Rust monitor embeds native/src/sample.sh with
+# include_str! and sends it to remote hosts over SSH, so a CRLF checkout on Windows would break
+# remote sampling ("Collector closed its connection").
+*.sh text eol=lf
+native/service/guihtop.init text eol=lf

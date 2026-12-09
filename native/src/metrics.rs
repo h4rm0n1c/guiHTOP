@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use std::{cmp::Reverse, collections::HashMap, time::Instant};
+#[cfg(any(test, target_os = "linux"))]
+use std::cmp::Reverse;
+use std::{collections::HashMap, time::Instant};
 
 pub(super) const MIB: u64 = 1024 * 1024;
 pub(super) type GpuHolders = HashMap<String, Value>;
@@ -63,15 +65,18 @@ fn mib_to_bytes(value: f64) -> f64 {
     value * MIB as f64
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn gpu_holder_rank(pid: u32, memory: Option<f64>) -> (f64, Reverse<u32>) {
     (memory.unwrap_or(-1.0), Reverse(pid))
 }
 
+#[cfg(any(test, target_os = "linux"))]
 pub(super) fn gpu_holder(pid: u32, path: &str, memory: Option<f64>) -> Value {
     let program = path.rsplit('/').next().unwrap_or(path);
     json!({"pid": pid, "program": program, "vram": memory.map(mib_to_bytes)})
 }
 
+#[cfg(test)]
 pub(super) fn parse_gpu_holders(output: &str) -> GpuHolders {
     let mut holders = HashMap::new();
     for row in output.lines() {
